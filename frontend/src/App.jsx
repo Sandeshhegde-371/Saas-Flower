@@ -1099,6 +1099,13 @@ export default function App() {
   };
 
   useEffect(() => {
+    // Only fetch master data (groups, customers, catalog, vehicles)
+    // after the user is authenticated. This avoids 401s on initial
+    // mount and ensures a fresh login actually triggers a reload.
+    if (!isAuthenticated) {
+      return;
+    }
+
     let cancelled = false;
     (async () => {
       try {
@@ -1111,15 +1118,24 @@ export default function App() {
 
         if (cancelled) return;
         setGroups(gRows);
-        setCustomers(cRows.map(c => ({ id: c.id, group: c.groupName || '', name: c.name, contact: c.contact, address: c.address })));
+        // Consume canonical customer shape from api.js (group stored on `group`).
+        setCustomers(
+          cRows.map((c) => ({
+            id: c.id,
+            group: c.group || "",
+            name: c.name,
+            contact: c.contact,
+            address: c.address,
+          }))
+        );
         setCatalog(catRows);
         setVehicles(vRows);
       } catch (e) {
-        showNotify(`Backend not reachable: ${e.message}`, 'error');
+        showNotify(`Backend not reachable: ${e.message}`,'error');
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     let cancelled = false;

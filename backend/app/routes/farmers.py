@@ -149,6 +149,8 @@ def list_farmers_by_group(
             "label": label,
             "value": f.id,
             "phone": f.phone,
+            # Expose address so frontend can show it when a customer is selected.
+            "address": f.address,
         }
 
     return [to_select(f) for f in rows]
@@ -417,15 +419,114 @@ def replace_transactions(
     db: Session = Depends(get_db),
     user = Depends(get_current_user)
 ):
-    # This is a lightweight replace: echo back received items.
-    # Full persistence requires collection creation and validation; implement as needed later.
+    """
+    Replace (delete + recreate) all collection items for a farmer.
+    
+    The frontend sends items with the Daily Transactions UI shape; we persist
+    them as CollectionItem records.
+    """
     from logging import getLogger
+    from datetime import datetime
+    from app.models.vehicle import Vehicle
 
     logger = getLogger(__name__)
+
+    # Validate farmer ownership
+    farmer = db.query(Farmer).filter(
+        Farmer.id == farmer_id,
+        Farmer.vendor_id == user.vendor_id
+    ).first()
+    if not farmer:
+        raise HTTPException(404, "Farmer not found")
+
+    # Delete existing collection items for this farmer
+    db.query(CollectionItem).filter(
+        CollectionItem.farmer_id == farmer_id,
+        CollectionItem.vendor_id == user.vendor_id
+    ).delete()
+
+    # Create new collection items from the provided transactions
+    created = []
+    for item_data in items:
+        # Parse date
+        date_str = item_data.get("date") or datetime.now().date().isoformat()
+        try:
+            item_date = datetime.fromisoformat(date_str).date()
+        except:
+            item_date = datetime.now().date()
+
+        # Resolve vehicle by name (or create a placeholder if not found)
+        vehicle_name = str(item_data.get("vehicle") or "").strip()
+        vehicle = None
+        if vehicle_name:
+            vehicle = db.query(Vehicle).filter(
+                Vehicle.vendor_id == user.vendor_id,
+                Vehicle.vehicle_name == vehicle_name
+            ).first()
+            if not vehicle:
+                # Try by vehicle_number as fallback
+                vehicle = db.query(Vehicle).filter(
+                    Vehicle.vendor_id == user.vendor_id,
+                    Vehicle.vehicle_number == vehicle_name
+                ).first()
+
+        qty = float(item_data.get("qty") or 0)
+        rate = float(item_data.get("rate") or 0)
+        laguage = float(item_data.get("laguage") or 0)
+        coolie = float(item_data.get("coolie") or 0)
+        paid_amt = float(item_data.get("paidAmt") or 0)
+
+        total_labour = qty * laguage
+        line_total = (qty * rate) - total_labour - coolie
+
+        collection_item = CollectionItem(
+            vendor_id=user.vendor_id,
+            collection_id=None,  # not using collection parent for now
+            farmer_id=farmer_id,
+            group_id=farmer.group_id,
+            date=item_date,
+            vehicle_number=vehicle.vehicle_number if vehicle else vehicle_name,
+            vehicle_name=vehicle.vehicle_name if vehicle else vehicle_name,
+            item_code=str(item_data.get("itemCode") or ""),
+            item_name=str(item_data.get("itemName") or ""),
+            qty_kg=qty,
+            rate_per_kg=rate,
+            labour_per_kg=laguage,
+            coolie_cost=coolie,
+            transport_cost=0,
+            total_labour=total_labour,
+            line_total=line_total,
+            paid_amount=paid_amt,
+            remarks=str(item_data.get("remarks") or ""),
+        )
+        db.add(collection_item)
+        created.append(collection_item)
+
+    db.commit()
+    for c in created:
+        db.refresh(c)
+
     logger.info(
-        "Transactions replace requested: farmer_id=%s, vendor_id=%s, items=%s",
+        "Transactions persisted: farmer_id=%s, vendor_id=%s, count=%s",
         farmer_id,
-        getattr(user, "vendor_id", None),
-        len(items),
+        user.vendor_id,
+        len(created),
     )
-    return items
+
+    # Return the same shape the frontend expects (so UI remains consistent)
+    return [
+        {
+            "id": c.id,
+            "date": c.date.isoformat() if c.date else None,
+            "vehicle": c.vehicle_name or c.vehicle_number or "",
+            "itemCode": c.item_code or "",
+            "itemName": c.item_name or "",
+            "qty": float(c.qty_kg or 0),
+            "rate": float(c.rate_per_kg or 0),
+            "laguage": float(c.labour_per_kg or 0),
+            "coolie": float(c.coolie_cost or 0),
+            "paidAmt": float(c.paid_amount or 0),
+            "remarks": c.remarks or "",
+        }
+        for c in created
+    ]

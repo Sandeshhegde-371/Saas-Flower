@@ -193,12 +193,15 @@ const api = {
   },
   /**
    * Create a catalog item.
-   * Accepts either itemCode/itemName (UI shape) and sends to backend.
+   *
+   * UI passes: { itemCode, itemName, rate }
+   * Backend expects: { code, name, rate } (with aliases for itemCode/itemName),
+   * but we send the canonical API field names here.
    */
   createCatalogItem: async ({ itemCode, itemName, rate = 0 }) => {
     const created = await client.post("/catalog/", {
-      item_code: itemCode,
-      item_name: itemName,
+      code: itemCode,
+      name: itemName,
       rate,
     });
     return normalizeCatalogItem(created);
